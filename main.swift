@@ -1,0 +1,413 @@
+// QuietAnswer — a menu-bar helper that sends a screenshot (or a typed question)
+// to DeepSeek and shows a short answer in a small floating panel.
+//
+// Hotkeys (work from any app):
+//   ⌃⌥Space  capture the screen under the mouse and answer the question on it
+//   ⌃⌥S      drag-select a region and answer the question in it
+//   ⌃⌥T      type a question into the panel
+//   ⌃⌥Z      show / hide the panel
+
+import Cocoa
+import Carbon.HIToolbox
+import ImageIO
+import Security
+
+// MARK: - Settings
+
+let apiURL = "https://api.deepseek.com/chat/completions"
+// The flash model is the DeepSeek model that accepts images.
+let modelID = "deepseek-flash"
+// The key is never stored in this code. It comes from the Keychain ("Set API key…" in the
+// menu), or from a .env-style file you point the app at once with:
+//   defaults write local.quietanswer keyFile /path/to/.env
+let keyName = "DEEPSEEK_API_KEY"
+var keyFile: String? { UserDefaults.standard.string(forKey: "keyFile") }
+
+let systemPrompt = """
+You are helping a teacher during a live class. They need answers quickly.
+If a screenshot is attached, find every question, task or exercise on it and answer all of them, \
+in the order they appear. If the teacher typed a question, answer that.
+Give only the answers: no explanation, no reasoning, no working, no preamble, no restating the question.
+One question: reply with just the answer. Several questions: one line each, starting with the \
+question's own number or letter if it has one, otherwise 1., 2., 3.
+For multiple choice give the option letter and its text. Keep each answer as short as it can be \
+while still being complete and correct.
+Reply in the language the questions are written in. Plain text only, no markdown.
+If you are not sure of an answer, put "?" after it. If there is no question on the screenshot, \
+say that in one line.
+"""
+
+// MARK: - Keychain
+
+enum KeyStore {
+    static let base: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "QuietAnswer",
+        kSecAttrAccount as String: "deepseek-api-key",
+    ]
+    static func load() -> String? { fromKeychain() ?? fromFile() }
+    static func fromFile() -> String? {
+        guard let keyFile, let text = try? String(contentsOfFile: keyFile, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n") {
+            let l = line.trimmingCharacters(in: .whitespaces)
+            guard l.hasPrefix(keyName + "=") else { continue }
+            let v = l.dropFirst(keyName.count + 1)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            return v.isEmpty ? nil : v
+        }
+        return nil
+    }
+    static func fromKeychain() -> String? {
+        var q = base
+        q[kSecReturnData as String] = true
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let data = out as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    static func save(_ key: String) {
+        SecItemDelete(base as CFDictionary)
+        var q = base
+        q[kSecValueData as String] = Data(key.utf8)
+        SecItemAdd(q as CFDictionary, nil)
+    }
+}
+
+// MARK: - Panel
+
+final class KeyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+// MARK: - Hotkeys
+
+func hotKeyHandler(_: EventHandlerCallRef?, _ event: EventRef?, _: UnsafeMutableRawPointer?) -> OSStatus {
+    var hk = EventHotKeyID()
+    GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                      nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+    let id = hk.id
+    DispatchQueue.main.async {
+        (NSApp.delegate as? AppDelegate)?.hotKey(id)
+    }
+    return noErr
+}
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var statusItem: NSStatusItem!
+    var panel: KeyPanel!
+    var textView: NSTextView!
+    var field: NSTextField!
+    var task: Task<Void, Never>?
+    var selfTest = false
+    var hotKeyRefs: [EventHotKeyRef?] = []
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        buildMainMenu()
+        buildStatusItem()
+        buildPanel()
+        registerHotKeys()
+        // `QuietAnswer --ask "question"` answers once in the terminal and exits (for checking the setup).
+        if let i = CommandLine.arguments.firstIndex(of: "--ask"), i + 1 < CommandLine.arguments.count {
+            selfTest = true
+            ask(question: CommandLine.arguments[i + 1], jpeg: nil)
+            return
+        }
+        if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+        if KeyStore.load() == nil {
+            show("No DeepSeek API key found. Set one from the menu-bar icon (◦).")
+        } else {
+            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\n⌃⌥T  type a question\n⌃⌥Z  hide / show")
+        }
+    }
+
+    // An Edit menu so ⌘V / ⌘C work in the key dialog and the question field.
+    func buildMainMenu() {
+        let main = NSMenu()
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        NSApp.mainMenu = main
+    }
+
+    func buildStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.title = "◦"
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Answer from screen  ⌃⌥Space", action: #selector(captureScreen), keyEquivalent: "")
+        menu.addItem(withTitle: "Answer from region  ⌃⌥S", action: #selector(captureRegion), keyEquivalent: "")
+        menu.addItem(withTitle: "Type a question  ⌃⌥T", action: #selector(focusField), keyEquivalent: "")
+        menu.addItem(withTitle: "Show / hide panel  ⌃⌥Z", action: #selector(togglePanel), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Set API key…", action: #selector(askForKey), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        statusItem.menu = menu
+    }
+
+    func buildPanel() {
+        let size = NSSize(width: 380, height: 230)
+        let vis = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let origin = NSPoint(x: vis.maxX - size.width - 16, y: vis.minY + 16)
+        panel = KeyPanel(contentRect: NSRect(origin: origin, size: size),
+                         styleMask: [.borderless, .nonactivatingPanel, .resizable],
+                         backing: .buffered, defer: false)
+        panel.level = .floating
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.isMovableByWindowBackground = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        // Ask macOS to leave this window out of screen sharing and recordings.
+        panel.sharingType = .none
+
+        let bg = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        bg.material = .hudWindow
+        bg.state = .active
+        bg.blendingMode = .behindWindow
+        bg.wantsLayer = true
+        bg.layer?.cornerRadius = 12
+        bg.layer?.masksToBounds = true
+        bg.autoresizingMask = [.width, .height]
+
+        field = NSTextField(frame: NSRect(x: 10, y: 10, width: size.width - 20, height: 24))
+        field.placeholderString = "Type a question and press Return"
+        field.font = .systemFont(ofSize: 13)
+        field.bezelStyle = .roundedBezel
+        field.autoresizingMask = [.width, .maxYMargin]
+        field.target = self
+        field.action = #selector(submitField)
+
+        let scroll = NSScrollView(frame: NSRect(x: 10, y: 42, width: size.width - 20, height: size.height - 52))
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autoresizingMask = [.width, .height]
+        textView = NSTextView(frame: scroll.bounds)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.textColor = .white
+        textView.font = .systemFont(ofSize: 14)
+        textView.autoresizingMask = [.width]
+        textView.textContainerInset = NSSize(width: 2, height: 4)
+        scroll.documentView = textView
+
+        bg.addSubview(scroll)
+        bg.addSubview(field)
+        panel.contentView = bg
+    }
+
+    func registerHotKeys() {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &spec, nil, nil)
+        let mods = UInt32(controlKey | optionKey)
+        let keys: [(Int, UInt32)] = [(kVK_Space, 1), (kVK_ANSI_S, 2), (kVK_ANSI_T, 3), (kVK_ANSI_Z, 4)]
+        for (code, id) in keys {
+            var ref: EventHotKeyRef?
+            RegisterEventHotKey(UInt32(code), mods, EventHotKeyID(signature: OSType(0x51414E53), id: id),
+                                GetApplicationEventTarget(), 0, &ref)
+            hotKeyRefs.append(ref)
+        }
+    }
+
+    func hotKey(_ id: UInt32) {
+        switch id {
+        case 1: captureScreen()
+        case 2: captureRegion()
+        case 3: focusField()
+        case 4: togglePanel()
+        default: break
+        }
+    }
+
+    // MARK: Actions
+
+    @objc func togglePanel() {
+        if panel.isVisible {
+            panel.orderOut(nil)
+        } else {
+            panel.orderFrontRegardless()
+            if statusItem.button?.title == "●" { setDot("◦") }
+        }
+    }
+
+    func setDot(_ s: String) { statusItem.button?.title = s }
+
+    @objc func focusField() {
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(field)
+    }
+
+    @objc func submitField() {
+        let q = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        field.stringValue = ""
+        ask(question: q, jpeg: nil)
+    }
+
+    @objc func askForKey() {
+        let alert = NSAlert()
+        alert.messageText = "DeepSeek API key"
+        alert.informativeText = "Paste your key from platform.deepseek.com. It is stored in your Mac's Keychain."
+        let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        alert.accessoryView = input
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.sharingType = .none
+        alert.window.initialFirstResponder = input
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            let key = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty {
+                KeyStore.save(key)
+                show("Key saved. Press ⌃⌥Space to try it.")
+            }
+        }
+    }
+
+    @objc func captureScreen() {
+        guard CGPreflightScreenCaptureAccess() else { return needPermission() }
+        // Display under the mouse; screencapture numbers displays from 1 (main).
+        let mouse = NSEvent.mouseLocation
+        let idx = (NSScreen.screens.firstIndex { $0.frame.contains(mouse) } ?? 0) + 1
+        capture(args: ["-x", "-D", "\(idx)"])
+    }
+
+    @objc func captureRegion() {
+        guard CGPreflightScreenCaptureAccess() else { return needPermission() }
+        capture(args: ["-x", "-i"])
+    }
+
+    func needPermission() {
+        CGRequestScreenCaptureAccess()
+        show("Screen Recording permission is needed.\nSystem Settings → Privacy & Security → Screen & System Audio Recording → turn on QuietAnswer, then quit and reopen it.")
+    }
+
+    func capture(args: [String]) {
+        let path = NSTemporaryDirectory() + "quietanswer-\(UUID().uuidString).png"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = args + [path]
+        p.terminationHandler = { _ in
+            let jpeg = Self.jpeg(fromFile: path)
+            try? FileManager.default.removeItem(atPath: path)
+            DispatchQueue.main.async {
+                guard let jpeg else { return } // cancelled with Esc
+                self.ask(question: nil, jpeg: jpeg)
+            }
+        }
+        do { try p.run() } catch { show("Could not take a screenshot: \(error.localizedDescription)") }
+    }
+
+    static func jpeg(fromFile path: String) -> Data? {
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2400,
+        ]
+        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+    }
+
+    // MARK: DeepSeek
+
+    func show(_ text: String) {
+        textView.string = text
+        textView.scrollToBeginningOfDocument(nil)
+    }
+
+    func ask(question: String?, jpeg: Data?) {
+        guard let key = KeyStore.load() else {
+            show("No API key yet. Menu-bar icon (◦) → Set API key…")
+            return
+        }
+        // The panel is not brought forward here: it appears only on ⌃⌥Z.
+        // The menu-bar dot shows progress instead: ◌ working, ● answer ready.
+        show("…")
+        setDot("◌")
+        task?.cancel()
+        task = Task { @MainActor in
+            do {
+                try await self.stream(key: key, question: question, jpeg: jpeg)
+            } catch is CancellationError {
+            } catch {
+                if (error as? URLError)?.code != .cancelled {
+                    self.show("Error: \(error.localizedDescription)")
+                }
+            }
+            if !Task.isCancelled { self.setDot(self.panel.isVisible ? "◦" : "●") }
+            if self.selfTest {
+                print(self.textView.string)
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    @MainActor
+    func stream(key: String, question: String?, jpeg: Data?) async throws {
+        var content: [[String: Any]] = []
+        if let jpeg {
+            content.append(["type": "image_url",
+                            "image_url": ["url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]])
+        }
+        content.append(["type": "text",
+                        "text": question ?? "Answer every question shown on this screenshot. Answers only."])
+
+        let body: [String: Any] = [
+            "model": modelID,
+            "max_tokens": 4000,
+            "stream": true,
+            "reasoning_effort": "low",
+            "messages": [["role": "system", "content": systemPrompt],
+                         ["role": "user", "content": content]],
+        ]
+        var req = URLRequest(url: URL(string: apiURL)!)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 120
+        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if status != 200 {
+            var data = Data()
+            for try await b in bytes { data.append(b) }
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let msg = (obj?["error"] as? [String: Any])?["message"] as? String
+            show("API error \(status): \(msg ?? String(data: data, encoding: .utf8) ?? "unknown")")
+            return
+        }
+
+        var answer = ""
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let json = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard let ev = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { continue }
+            if let err = ev["error"] as? [String: Any] {
+                let msg = err["message"] as? String ?? "unknown"
+                show(answer.isEmpty ? "API error: \(msg)" : answer + "\n\n[interrupted: \(msg)]")
+                continue
+            }
+            guard let choice = (ev["choices"] as? [[String: Any]])?.first,
+                  let delta = choice["delta"] as? [String: Any],
+                  let t = delta["content"] as? String, !t.isEmpty else { continue }
+            answer += t
+            textView.string = answer
+        }
+        if answer.isEmpty, textView.string == "…" { show("No answer came back. Try again.") }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

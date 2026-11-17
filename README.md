@@ -1,0 +1,52 @@
+# QuietAnswer
+
+A tiny macOS menu-bar app for teachers. Press a shortcut, it takes a screenshot, sends it to
+DeepSeek, and puts the answers to every question on the screen into a small floating panel that
+stays hidden until you ask for it.
+
+## Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| ⌃⌥Space | Capture the screen under the mouse and answer every question on it |
+| ⌃⌥S | Drag-select a region and answer the questions in it |
+| ⌃⌥T | Type a question |
+| ⌃⌥Z | Show / hide the answer panel |
+
+The menu-bar dot shows progress: `◌` working, `●` answer ready, `◦` idle.
+
+## Build
+
+Requires macOS 13+ and the Xcode command-line tools.
+
+```bash
+./build.sh
+```
+
+This compiles `main.swift`, signs the app and installs it to `/Applications/QuietAnswer.app`.
+
+## API key
+
+The key is never stored in this repository. Give it to the app in one of two ways:
+
+- Menu-bar icon → **Set API key…** (saved in the macOS Keychain), or
+- point the app at an existing `.env`-style file that contains `DEEPSEEK_API_KEY=...`:
+
+```bash
+defaults write local.quietanswer keyFile /path/to/.env
+```
+
+## Permissions
+
+The app needs **Screen Recording** permission: System Settings → Privacy & Security →
+Screen & System Audio Recording → turn on QuietAnswer, then quit and reopen it.
+
+## Screen sharing
+
+The panel asks macOS to leave it out of screen sharing (`NSWindow.sharingType = .none`), but
+recent macOS versions and some sharing apps do not honour that. Test it before relying on it;
+sharing a single window instead of the whole screen is the dependable option. The menu-bar dot
+is always visible.
+
+Screenshots are sent to the DeepSeek API, so do not capture anything you would not send to a
+third party.
