@@ -4,10 +4,12 @@
 // Hotkeys (work from any app):
 //   ⌃⌥Space  capture the screen under the mouse and answer the question on it
 //   ⌃⌥S      drag-select a region and answer the question in it
+//   ⌃⌥C      take a photo with the camera and answer the questions in it
 //   ⌃⌥T      type a question into the panel
 //   ⌃⌥Z      show / hide the panel
 
 import Cocoa
+import AVFoundation
 import Carbon.HIToolbox
 import ImageIO
 import Security
@@ -25,7 +27,7 @@ var keyFile: String? { UserDefaults.standard.string(forKey: "keyFile") }
 
 let systemPrompt = """
 You are helping a teacher during a live class. They need answers quickly.
-If a screenshot is attached, find every question, task or exercise on it and answer all of them, \
+If a screenshot or a camera photo is attached, find every question, task or exercise on it and answer all of them, \
 in the order they appear. If the teacher typed a question, answer that.
 Give only the answers: no explanation, no reasoning, no working, no preamble, no restating the question.
 One question: reply with just the answer. Several questions: one line each, starting with the \
@@ -33,7 +35,7 @@ question's own number or letter if it has one, otherwise 1., 2., 3.
 For multiple choice give the option letter and its text. Keep each answer as short as it can be \
 while still being complete and correct.
 Reply in the language the questions are written in. Plain text only, no markdown.
-If you are not sure of an answer, put "?" after it. If there is no question on the screenshot, \
+If you are not sure of an answer, put "?" after it. If there is no readable question in the image, \
 say that in one line.
 """
 
@@ -73,6 +75,51 @@ enum KeyStore {
     }
 }
 
+// MARK: - Camera
+
+/// Takes one still photo with the default camera, with no preview window.
+final class Camera: NSObject, AVCapturePhotoCaptureDelegate {
+    private let session = AVCaptureSession()
+    private let output = AVCapturePhotoOutput()
+    private let queue = DispatchQueue(label: "quietanswer.camera")
+    private var done: ((Data?) -> Void)?
+
+    func snap(_ done: @escaping (Data?) -> Void) {
+        queue.async {
+            guard self.done == nil else { return } // a photo is already being taken
+            self.done = done
+            if self.session.inputs.isEmpty {
+                guard let device = AVCaptureDevice.default(for: .video),
+                      let input = try? AVCaptureDeviceInput(device: device),
+                      self.session.canAddInput(input), self.session.canAddOutput(self.output) else {
+                    return self.finish(nil)
+                }
+                self.session.beginConfiguration()
+                self.session.sessionPreset = .photo
+                self.session.addInput(input)
+                self.session.addOutput(self.output)
+                self.session.commitConfiguration()
+            }
+            self.session.startRunning()
+            Thread.sleep(forTimeInterval: 1.2) // let exposure and focus settle
+            let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            self.output.capturePhoto(with: settings, delegate: self)
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        let data = error == nil ? photo.fileDataRepresentation() : nil
+        queue.async { self.finish(data) }
+    }
+
+    private func finish(_ data: Data?) {
+        if session.isRunning { session.stopRunning() } // turns the camera light off again
+        let cb = done
+        done = nil
+        DispatchQueue.main.async { cb?(data) }
+    }
+}
+
 // MARK: - Panel
 
 final class KeyPanel: NSPanel {
@@ -101,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var field: NSTextField!
     var task: Task<Void, Never>?
     var selfTest = false
+    let camera = Camera()
     var hotKeyRefs: [EventHotKeyRef?] = []
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -118,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if KeyStore.load() == nil {
             show("No DeepSeek API key found. Set one from the menu-bar icon (◦).")
         } else {
-            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\n⌃⌥T  type a question\n⌃⌥Z  hide / show")
+            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\n⌃⌥C  camera photo\n⌃⌥T  type a question\n⌃⌥Z  hide / show")
         }
     }
 
@@ -142,6 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Answer from screen  ⌃⌥Space", action: #selector(captureScreen), keyEquivalent: "")
         menu.addItem(withTitle: "Answer from region  ⌃⌥S", action: #selector(captureRegion), keyEquivalent: "")
+        menu.addItem(withTitle: "Answer from camera photo  ⌃⌥C", action: #selector(capturePhoto), keyEquivalent: "")
         menu.addItem(withTitle: "Type a question  ⌃⌥T", action: #selector(focusField), keyEquivalent: "")
         menu.addItem(withTitle: "Show / hide panel  ⌃⌥Z", action: #selector(togglePanel), keyEquivalent: "")
         menu.addItem(.separator())
@@ -208,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &spec, nil, nil)
         let mods = UInt32(controlKey | optionKey)
-        let keys: [(Int, UInt32)] = [(kVK_Space, 1), (kVK_ANSI_S, 2), (kVK_ANSI_T, 3), (kVK_ANSI_Z, 4)]
+        let keys: [(Int, UInt32)] = [(kVK_Space, 1), (kVK_ANSI_S, 2), (kVK_ANSI_T, 3), (kVK_ANSI_Z, 4), (kVK_ANSI_C, 5)]
         for (code, id) in keys {
             var ref: EventHotKeyRef?
             RegisterEventHotKey(UInt32(code), mods, EventHotKeyID(signature: OSType(0x51414E53), id: id),
@@ -223,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case 2: captureRegion()
         case 3: focusField()
         case 4: togglePanel()
+        case 5: capturePhoto()
         default: break
         }
     }
@@ -285,6 +335,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         capture(args: ["-x", "-i"])
     }
 
+    @objc func capturePhoto() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            setDot("◌")
+            camera.snap { data in
+                guard let data, let jpeg = Self.jpeg(from: CGImageSourceCreateWithData(data as CFData, nil)) else {
+                    self.setDot("◦")
+                    self.show("Could not take a photo. Check that a camera is connected and not in use.")
+                    return
+                }
+                self.ask(question: "Answer every question shown in this photo. Answers only.", jpeg: jpeg)
+            }
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { ok in
+                DispatchQueue.main.async { if ok { self.capturePhoto() } }
+            }
+        default:
+            show("Camera permission is needed.\nSystem Settings → Privacy & Security → Camera → turn on QuietAnswer.")
+        }
+    }
+
     func needPermission() {
         CGRequestScreenCaptureAccess()
         show("Screen Recording permission is needed.\nSystem Settings → Privacy & Security → Screen & System Audio Recording → turn on QuietAnswer, then quit and reopen it.")
@@ -307,10 +378,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func jpeg(fromFile path: String) -> Data? {
-        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+        jpeg(from: CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil))
+    }
+
+    /// Downscales to at most 2400 px on the long side and re-encodes as JPEG.
+    static func jpeg(from source: CGImageSource?) -> Data? {
+        guard let src = source else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: 2400,
+            kCGImageSourceCreateThumbnailWithTransform: true,
         ]
         guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
         return NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.8])

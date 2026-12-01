@@ -10,6 +10,7 @@ stays hidden until you ask for it.
 |---|---|
 | ⌃⌥Space | Capture the screen under the mouse and answer every question on it |
 | ⌃⌥S | Drag-select a region and answer the questions in it |
+| ⌃⌥C | Take a photo with the Mac camera and answer the questions in it |
 | ⌃⌥T | Type a question |
 | ⌃⌥Z | Show / hide the answer panel |
 
@@ -40,6 +41,9 @@ defaults write local.quietanswer keyFile /path/to/.env
 
 The app needs **Screen Recording** permission: System Settings → Privacy & Security →
 Screen & System Audio Recording → turn on QuietAnswer, then quit and reopen it.
+
+The camera shortcut needs **Camera** permission; macOS asks the first time you use it. The
+camera light is on for about a second while the photo is taken.
 
 ## Screen sharing
 

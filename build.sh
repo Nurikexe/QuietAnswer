@@ -19,6 +19,7 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSCameraUsageDescription</key><string>QuietAnswer takes a photo when you press the camera shortcut, to answer the questions in it.</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
