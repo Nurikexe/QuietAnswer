@@ -10,7 +10,7 @@ stays hidden until you ask for it.
 |---|---|
 | ⌃⌥Space | Capture the screen under the mouse and answer every question on it |
 | ⌃⌥S | Drag-select a region and answer the questions in it |
-| ⌃⌥C | Take a photo with the Mac camera and answer the questions in it |
+| tap ⌃⌥ | Press and release Control+Option on their own to take a photo with the Mac camera and answer the questions in it |
 | ⌃⌥T | Type a question |
 | ⌃⌥Z | Show / hide the answer panel |
 

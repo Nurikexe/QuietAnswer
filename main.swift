@@ -4,7 +4,7 @@
 // Hotkeys (work from any app):
 //   ⌃⌥Space  capture the screen under the mouse and answer the question on it
 //   ⌃⌥S      drag-select a region and answer the question in it
-//   ⌃⌥C      take a photo with the camera and answer the questions in it
+//   ⌃⌥ tap   (press and release Control+Option alone) take a photo with the camera and answer the questions in it
 //   ⌃⌥T      type a question into the panel
 //   ⌃⌥Z      show / hide the panel
 
@@ -168,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildStatusItem()
         buildPanel()
         registerHotKeys()
+        watchModifierTap()
         // `QuietAnswer --ask "question"` answers once in the terminal and exits (for checking the setup).
         if let i = CommandLine.arguments.firstIndex(of: "--ask"), i + 1 < CommandLine.arguments.count {
             selfTest = true
@@ -178,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if KeyStore.load() == nil {
             show("No DeepSeek API key found. Set one from the menu-bar icon (◦).")
         } else {
-            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\n⌃⌥C  camera photo\n⌃⌥T  type a question\n⌃⌥Z  hide / show")
+            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\ntap ⌃⌥  camera photo\n⌃⌥T  type a question\n⌃⌥Z  hide / show")
         }
     }
 
@@ -202,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Answer from screen  ⌃⌥Space", action: #selector(captureScreen), keyEquivalent: "")
         menu.addItem(withTitle: "Answer from region  ⌃⌥S", action: #selector(captureRegion), keyEquivalent: "")
-        menu.addItem(withTitle: "Answer from camera photo  ⌃⌥C", action: #selector(capturePhoto), keyEquivalent: "")
+        menu.addItem(withTitle: "Answer from camera photo  tap ⌃⌥", action: #selector(capturePhoto), keyEquivalent: "")
         menu.addItem(withTitle: "Type a question  ⌃⌥T", action: #selector(focusField), keyEquivalent: "")
         menu.addItem(withTitle: "Show / hide panel  ⌃⌥Z", action: #selector(togglePanel), keyEquivalent: "")
         menu.addItem(.separator())
@@ -279,7 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &spec, nil, nil)
         let mods = UInt32(controlKey | optionKey)
-        let keys: [(Int, UInt32)] = [(kVK_Space, 1), (kVK_ANSI_S, 2), (kVK_ANSI_T, 3), (kVK_ANSI_Z, 4), (kVK_ANSI_C, 5)]
+        let keys: [(Int, UInt32)] = [(kVK_Space, 1), (kVK_ANSI_S, 2), (kVK_ANSI_T, 3), (kVK_ANSI_Z, 4)]
         for (code, id) in keys {
             var ref: EventHotKeyRef?
             RegisterEventHotKey(UInt32(code), mods, EventHotKeyID(signature: OSType(0x51414E53), id: id),
@@ -288,13 +289,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // Control+Option pressed and released on their own, quickly, takes a camera photo.
+    // It fires on release so that ⌃⌥Space, ⌃⌥S, ⌃⌥T and ⌃⌥Z still work: any of those,
+    // or any other key press macOS lets us see, cancels the tap.
+    var modTapArmed = false
+    var modTapStart = Date()
+    var modMonitor: Any?
+
+    func watchModifierTap() {
+        modMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] e in
+            guard let self else { return }
+            if e.type == .keyDown { self.modTapArmed = false; return }
+            let flags = e.modifierFlags.intersection([.control, .option, .command, .shift])
+            if flags == [.control, .option] {
+                self.modTapArmed = true
+                self.modTapStart = Date()
+            } else if self.modTapArmed, flags.isSubset(of: [.control, .option]) {
+                // One of the two keys was released with nothing else pressed in between.
+                self.modTapArmed = false
+                if Date().timeIntervalSince(self.modTapStart) < 0.6 { self.capturePhoto() }
+            } else {
+                self.modTapArmed = false
+            }
+        }
+    }
+
     func hotKey(_ id: UInt32) {
+        modTapArmed = false // ⌃⌥ was the start of a longer shortcut, not a tap
         switch id {
         case 1: captureScreen()
         case 2: captureRegion()
         case 3: focusField()
         case 4: togglePanel()
-        case 5: capturePhoto()
         default: break
         }
     }
