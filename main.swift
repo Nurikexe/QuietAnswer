@@ -4,7 +4,7 @@
 // Hotkeys (work from any app):
 //   ⌃⌥Space  capture the screen under the mouse and answer the question on it
 //   ⌃⌥S      drag-select a region and answer the question in it
-//   ⌃⌥ tap   (press and release Control+Option alone) take a photo with the camera and answer the questions in it
+//   ⌃⌥⌘ tap  (press and release Control+Option+Command alone) take a photo with the camera and answer the questions in it
 //   ⌃⌥T      type a question into the panel
 //   ⌃⌥Z      show / hide the panel (latest answer)
 //   ⌃⌥H      show / hide the history of all answers
@@ -180,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if KeyStore.load() == nil {
             show("No DeepSeek API key found. Set one from the menu-bar icon (◦).")
         } else {
-            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\ntap ⌃⌥  camera photo\n⌃⌥T  type a question\n⌃⌥Z  hide / show\n⌃⌥H  answer history")
+            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\ntap ⌃⌥⌘  camera photo\n⌃⌥T  type a question\n⌃⌥Z  hide / show\n⌃⌥H  answer history")
         }
     }
 
@@ -204,7 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Answer from screen  ⌃⌥Space", action: #selector(captureScreen), keyEquivalent: "")
         menu.addItem(withTitle: "Answer from region  ⌃⌥S", action: #selector(captureRegion), keyEquivalent: "")
-        menu.addItem(withTitle: "Answer from camera photo  tap ⌃⌥", action: #selector(capturePhoto), keyEquivalent: "")
+        menu.addItem(withTitle: "Answer from camera photo  tap ⌃⌥⌘", action: #selector(capturePhoto), keyEquivalent: "")
         menu.addItem(withTitle: "Type a question  ⌃⌥T", action: #selector(focusField), keyEquivalent: "")
         menu.addItem(withTitle: "Show / hide panel  ⌃⌥Z", action: #selector(togglePanel), keyEquivalent: "")
         menu.addItem(withTitle: "Answer history  ⌃⌥H", action: #selector(toggleHistory), keyEquivalent: "")
@@ -292,9 +292,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // Control+Option pressed and released on their own, quickly, takes a camera photo.
-    // It fires on release so that ⌃⌥Space, ⌃⌥S, ⌃⌥T and ⌃⌥Z still work: any of those,
-    // or any other key press macOS lets us see, cancels the tap.
+    // Control+Option+Command pressed and released on their own, quickly, takes a camera photo.
+    // It fires on release, and any key press macOS lets us see in between cancels it, so
+    // other apps' ⌃⌥⌘ shortcuts do not take a photo.
     var modTapArmed = false
     var modTapStart = Date()
     var modMonitor: Any?
@@ -304,11 +304,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             if e.type == .keyDown { self.modTapArmed = false; return }
             let flags = e.modifierFlags.intersection([.control, .option, .command, .shift])
-            if flags == [.control, .option] {
+            let combo: NSEvent.ModifierFlags = [.control, .option, .command]
+            if flags == combo {
                 self.modTapArmed = true
                 self.modTapStart = Date()
-            } else if self.modTapArmed, flags.isSubset(of: [.control, .option]) {
-                // One of the two keys was released with nothing else pressed in between.
+            } else if self.modTapArmed, flags.isSubset(of: combo) {
+                // One of the three keys was released with nothing else pressed in between.
                 self.modTapArmed = false
                 if Date().timeIntervalSince(self.modTapStart) < 0.6 { self.capturePhoto() }
             } else {
@@ -318,7 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func hotKey(_ id: UInt32) {
-        modTapArmed = false // ⌃⌥ was the start of a longer shortcut, not a tap
+        modTapArmed = false // a full shortcut was pressed, not a tap
         switch id {
         case 1: captureScreen()
         case 2: captureRegion()
