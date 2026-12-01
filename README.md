@@ -12,9 +12,13 @@ stays hidden until you ask for it.
 | ⌃⌥S | Drag-select a region and answer the questions in it |
 | tap ⌃⌥ | Press and release Control+Option on their own to take a photo with the Mac camera and answer the questions in it |
 | ⌃⌥T | Type a question |
-| ⌃⌥Z | Show / hide the answer panel |
+| ⌃⌥Z | Show / hide the answer panel (latest answer) |
+| ⌃⌥H | Show / hide the history of all answers, newest first |
 
 The menu-bar dot shows progress: `◌` working, `●` answer ready, `◦` idle.
+
+History is kept on your Mac only, in `~/Library/Application Support/QuietAnswer/history.json`
+(newest 300 answers). The menu has **Clear history**.
 
 ## Build
 

@@ -6,7 +6,8 @@
 //   ⌃⌥S      drag-select a region and answer the question in it
 //   ⌃⌥ tap   (press and release Control+Option alone) take a photo with the camera and answer the questions in it
 //   ⌃⌥T      type a question into the panel
-//   ⌃⌥Z      show / hide the panel
+//   ⌃⌥Z      show / hide the panel (latest answer)
+//   ⌃⌥H      show / hide the history of all answers
 
 import Cocoa
 import AVFoundation
@@ -172,14 +173,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // `QuietAnswer --ask "question"` answers once in the terminal and exits (for checking the setup).
         if let i = CommandLine.arguments.firstIndex(of: "--ask"), i + 1 < CommandLine.arguments.count {
             selfTest = true
-            ask(question: CommandLine.arguments[i + 1], jpeg: nil)
+            ask(question: CommandLine.arguments[i + 1], jpeg: nil, source: "Typed: \(CommandLine.arguments[i + 1])")
             return
         }
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
         if KeyStore.load() == nil {
             show("No DeepSeek API key found. Set one from the menu-bar icon (◦).")
         } else {
-            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\ntap ⌃⌥  camera photo\n⌃⌥T  type a question\n⌃⌥Z  hide / show")
+            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\ntap ⌃⌥  camera photo\n⌃⌥T  type a question\n⌃⌥Z  hide / show\n⌃⌥H  answer history")
         }
     }
 
@@ -206,6 +207,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Answer from camera photo  tap ⌃⌥", action: #selector(capturePhoto), keyEquivalent: "")
         menu.addItem(withTitle: "Type a question  ⌃⌥T", action: #selector(focusField), keyEquivalent: "")
         menu.addItem(withTitle: "Show / hide panel  ⌃⌥Z", action: #selector(togglePanel), keyEquivalent: "")
+        menu.addItem(withTitle: "Answer history  ⌃⌥H", action: #selector(toggleHistory), keyEquivalent: "")
+        menu.addItem(withTitle: "Clear history", action: #selector(clearHistory), keyEquivalent: "")
         menu.addItem(.separator())
         let camItem = NSMenuItem(title: "Camera image", action: nil, keyEquivalent: "")
         let camMenu = NSMenu()
@@ -280,7 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &spec, nil, nil)
         let mods = UInt32(controlKey | optionKey)
-        let keys: [(Int, UInt32)] = [(kVK_Space, 1), (kVK_ANSI_S, 2), (kVK_ANSI_T, 3), (kVK_ANSI_Z, 4)]
+        let keys: [(Int, UInt32)] = [(kVK_Space, 1), (kVK_ANSI_S, 2), (kVK_ANSI_T, 3), (kVK_ANSI_Z, 4), (kVK_ANSI_H, 5)]
         for (code, id) in keys {
             var ref: EventHotKeyRef?
             RegisterEventHotKey(UInt32(code), mods, EventHotKeyID(signature: OSType(0x51414E53), id: id),
@@ -321,19 +324,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case 2: captureRegion()
         case 3: focusField()
         case 4: togglePanel()
+        case 5: toggleHistory()
         default: break
         }
     }
 
     // MARK: Actions
 
+    /// ⌃⌥Z: the latest answer. If the panel is showing history, switches back to the latest answer.
     @objc func togglePanel() {
-        if panel.isVisible {
+        if panel.isVisible && !showingHistory {
             panel.orderOut(nil)
         } else {
+            showingHistory = false
+            textView.string = latest
+            textView.scrollToBeginningOfDocument(nil)
             panel.orderFrontRegardless()
             if statusItem.button?.title == "●" { setDot("◦") }
         }
+    }
+
+    /// ⌃⌥H: every answer so far, newest first.
+    @objc func toggleHistory() {
+        if panel.isVisible && showingHistory {
+            panel.orderOut(nil)
+            showingHistory = false
+            textView.string = latest
+        } else {
+            showingHistory = true
+            textView.string = historyText()
+            textView.scrollToBeginningOfDocument(nil)
+            panel.orderFrontRegardless()
+        }
+    }
+
+    @objc func clearHistory() {
+        history = []
+        saveHistory()
+        if showingHistory { textView.string = historyText() }
+    }
+
+    // MARK: History
+
+    struct Entry: Codable {
+        let date: Date
+        let source: String
+        let answer: String
+    }
+
+    static let historyURL: URL = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("QuietAnswer")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("history.json")
+    }()
+
+    lazy var history: [Entry] = {
+        guard let data = try? Data(contentsOf: Self.historyURL) else { return [] }
+        return (try? JSONDecoder().decode([Entry].self, from: data)) ?? []
+    }()
+
+    func saveHistory() {
+        if let data = try? JSONEncoder().encode(history) {
+            try? data.write(to: Self.historyURL, options: .atomic)
+        }
+    }
+
+    func addHistory(source: String, answer: String) {
+        history.append(Entry(date: Date(), source: source, answer: answer))
+        if history.count > 300 { history.removeFirst(history.count - 300) } // keep the newest 300
+        saveHistory()
+        if showingHistory { textView.string = historyText() }
+    }
+
+    func historyText() -> String {
+        if history.isEmpty { return "No answers yet." }
+        let f = DateFormatter()
+        f.dateFormat = "d MMM HH:mm"
+        return history.reversed().map { "— \(f.string(from: $0.date)) · \($0.source) —\n\($0.answer)" }
+            .joined(separator: "\n\n")
     }
 
     func setDot(_ s: String) { statusItem.button?.title = s }
@@ -347,7 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let q = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         field.stringValue = ""
-        ask(question: q, jpeg: nil)
+        ask(question: q, jpeg: nil, source: "Typed: \(q)")
     }
 
     @objc func pickCameraMode(_ sender: NSMenuItem) {
@@ -406,9 +475,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.ask(question: "These two images are the same camera photo: one as taken, one mirrored left-right. "
                              + "Read whichever one has text the right way round (it may also be upside down) "
                              + "and answer every question in it once. Answers only.",
-                             jpeg: jpeg, also: Self.jpeg(from: src, flip: .mirror))
+                             jpeg: jpeg, also: Self.jpeg(from: src, flip: .mirror), source: "Photo")
                 } else {
-                    self.ask(question: "Answer every question shown in this photo. Answers only.", jpeg: jpeg)
+                    self.ask(question: "Answer every question shown in this photo. Answers only.", jpeg: jpeg, source: "Photo")
                 }
             }
         case .notDetermined:
@@ -470,12 +539,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: DeepSeek
 
+    /// The latest answer or status line. The panel shows it unless it is showing history.
+    var latest = "" {
+        didSet { if !showingHistory { textView.string = latest } }
+    }
+    var showingHistory = false
+
     func show(_ text: String) {
-        textView.string = text
-        textView.scrollToBeginningOfDocument(nil)
+        latest = text
+        if !showingHistory { textView.scrollToBeginningOfDocument(nil) }
     }
 
-    func ask(question: String?, jpeg: Data?, also second: Data? = nil) {
+    func ask(question: String?, jpeg: Data?, also second: Data? = nil, source: String = "Screen") {
         guard let key = KeyStore.load() else {
             show("No API key yet. Menu-bar icon (◦) → Set API key…")
             return
@@ -487,7 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         task?.cancel()
         task = Task { @MainActor in
             do {
-                try await self.stream(key: key, question: question, jpegs: [jpeg, second].compactMap { $0 })
+                try await self.stream(key: key, question: question, jpegs: [jpeg, second].compactMap { $0 }, source: source)
             } catch is CancellationError {
             } catch {
                 if (error as? URLError)?.code != .cancelled {
@@ -496,14 +571,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if !Task.isCancelled { self.setDot(self.panel.isVisible ? "◦" : "●") }
             if self.selfTest {
-                print(self.textView.string)
+                print(self.latest)
                 NSApp.terminate(nil)
             }
         }
     }
 
     @MainActor
-    func stream(key: String, question: String?, jpegs: [Data]) async throws {
+    func stream(key: String, question: String?, jpegs: [Data], source: String) async throws {
         var content: [[String: Any]] = []
         for jpeg in jpegs {
             content.append(["type": "image_url",
@@ -552,9 +627,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   let delta = choice["delta"] as? [String: Any],
                   let t = delta["content"] as? String, !t.isEmpty else { continue }
             answer += t
-            textView.string = answer
+            latest = answer
         }
-        if answer.isEmpty, textView.string == "…" { show("No answer came back. Try again.") }
+        if answer.isEmpty {
+            if latest == "…" { show("No answer came back. Try again.") }
+        } else {
+            addHistory(source: source, answer: answer)
+        }
     }
 }
 
