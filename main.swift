@@ -77,6 +77,14 @@ enum KeyStore {
 
 // MARK: - Camera
 
+/// How a camera photo is corrected before it is sent.
+enum Flip: Int { case none, mirror, vertical, rotate180 }
+
+/// The "Camera image" menu choices. Auto sends the photo both as taken and mirrored and lets the
+/// model read whichever one is legible, so a mirrored camera needs no setting.
+let cameraModes = ["Auto (as taken + mirrored)", "As taken", "Mirrored (flip left-right)",
+                   "Upside down (flip top-bottom)", "Rotated 180°"]
+
 /// Takes one still photo with the default camera, with no preview window.
 final class Camera: NSObject, AVCapturePhotoCaptureDelegate {
     private let session = AVCaptureSession()
@@ -149,6 +157,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var task: Task<Void, Never>?
     var selfTest = false
     let camera = Camera()
+    var cameraMode: Int {
+        get { UserDefaults.standard.integer(forKey: "cameraMode") }
+        set { UserDefaults.standard.set(newValue, forKey: "cameraMode") }
+    }
     var hotKeyRefs: [EventHotKeyRef?] = []
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -194,6 +206,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Type a question  ⌃⌥T", action: #selector(focusField), keyEquivalent: "")
         menu.addItem(withTitle: "Show / hide panel  ⌃⌥Z", action: #selector(togglePanel), keyEquivalent: "")
         menu.addItem(.separator())
+        let camItem = NSMenuItem(title: "Camera image", action: nil, keyEquivalent: "")
+        let camMenu = NSMenu()
+        for (i, title) in cameraModes.enumerated() {
+            let it = NSMenuItem(title: title, action: #selector(pickCameraMode(_:)), keyEquivalent: "")
+            it.tag = i
+            it.state = i == cameraMode ? .on : .off
+            camMenu.addItem(it)
+        }
+        camItem.submenu = camMenu
+        menu.addItem(camItem)
         menu.addItem(withTitle: "Set API key…", action: #selector(askForKey), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
@@ -302,6 +324,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ask(question: q, jpeg: nil)
     }
 
+    @objc func pickCameraMode(_ sender: NSMenuItem) {
+        cameraMode = sender.tag
+        sender.menu?.items.forEach { $0.state = $0 == sender ? .on : .off }
+    }
+
     @objc func askForKey() {
         let alert = NSAlert()
         alert.messageText = "DeepSeek API key"
@@ -340,12 +367,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .authorized:
             setDot("◌")
             camera.snap { data in
-                guard let data, let jpeg = Self.jpeg(from: CGImageSourceCreateWithData(data as CFData, nil)) else {
+                let mode = self.cameraMode
+                let src = data.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
+                // Modes 1...4 map onto Flip 0...3; Auto (0) sends the photo as taken plus a mirrored copy.
+                let first = Self.jpeg(from: src, flip: mode == 0 ? .none : Flip(rawValue: mode - 1) ?? .none)
+                guard let jpeg = first else {
                     self.setDot("◦")
                     self.show("Could not take a photo. Check that a camera is connected and not in use.")
                     return
                 }
-                self.ask(question: "Answer every question shown in this photo. Answers only.", jpeg: jpeg)
+                if mode == 0 {
+                    self.ask(question: "These two images are the same camera photo: one as taken, one mirrored left-right. "
+                             + "Read whichever one has text the right way round (it may also be upside down) "
+                             + "and answer every question in it once. Answers only.",
+                             jpeg: jpeg, also: Self.jpeg(from: src, flip: .mirror))
+                } else {
+                    self.ask(question: "Answer every question shown in this photo. Answers only.", jpeg: jpeg)
+                }
             }
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { ok in
@@ -382,14 +420,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Downscales to at most 2400 px on the long side and re-encodes as JPEG.
-    static func jpeg(from source: CGImageSource?) -> Data? {
+    static func jpeg(from source: CGImageSource?, flip: Flip = .none) -> Data? {
         guard let src = source else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: 2400,
             kCGImageSourceCreateThumbnailWithTransform: true,
         ]
-        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        guard var img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        if flip != .none, let ctx = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            let (w, h) = (CGFloat(img.width), CGFloat(img.height))
+            let sx: CGFloat = flip == .vertical ? 1 : -1      // mirror and 180° both flip left-right
+            let sy: CGFloat = flip == .mirror ? 1 : -1        // vertical and 180° both flip top-bottom
+            ctx.translateBy(x: sx < 0 ? w : 0, y: sy < 0 ? h : 0)
+            ctx.scaleBy(x: sx, y: sy)
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            if let flipped = ctx.makeImage() { img = flipped }
+        }
         return NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
     }
 
@@ -400,7 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         textView.scrollToBeginningOfDocument(nil)
     }
 
-    func ask(question: String?, jpeg: Data?) {
+    func ask(question: String?, jpeg: Data?, also second: Data? = nil) {
         guard let key = KeyStore.load() else {
             show("No API key yet. Menu-bar icon (◦) → Set API key…")
             return
@@ -412,7 +461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         task?.cancel()
         task = Task { @MainActor in
             do {
-                try await self.stream(key: key, question: question, jpeg: jpeg)
+                try await self.stream(key: key, question: question, jpegs: [jpeg, second].compactMap { $0 })
             } catch is CancellationError {
             } catch {
                 if (error as? URLError)?.code != .cancelled {
@@ -428,9 +477,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor
-    func stream(key: String, question: String?, jpeg: Data?) async throws {
+    func stream(key: String, question: String?, jpegs: [Data]) async throws {
         var content: [[String: Any]] = []
-        if let jpeg {
+        for jpeg in jpegs {
             content.append(["type": "image_url",
                             "image_url": ["url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]])
         }

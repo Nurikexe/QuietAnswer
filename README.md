@@ -45,6 +45,10 @@ Screen & System Audio Recording → turn on QuietAnswer, then quit and reopen it
 The camera shortcut needs **Camera** permission; macOS asks the first time you use it. The
 camera light is on for about a second while the photo is taken.
 
+If your camera gives a mirrored or upside-down picture, the menu-bar icon → **Camera image**
+sets the correction. The default, Auto, sends the photo both as taken and mirrored and lets the
+model read whichever is legible.
+
 ## Screen sharing
 
 The panel asks macOS to leave it out of screen sharing (`NSWindow.sharingType = .none`), but
