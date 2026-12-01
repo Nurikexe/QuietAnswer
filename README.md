@@ -14,6 +14,7 @@ stays hidden until you ask for it.
 | ⌃⌥T | Type a question |
 | ⌃⌥Z | Show / hide the answer panel (latest answer) |
 | ⌃⌥H | Show / hide the history of all answers, newest first |
+| ⌃⌥R | Clear the history (no confirmation) |
 
 The menu-bar dot shows progress: `◌` working, `●` answer ready, `◦` idle.
 

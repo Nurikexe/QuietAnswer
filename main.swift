@@ -8,6 +8,7 @@
 //   ⌃⌥T      type a question into the panel
 //   ⌃⌥Z      show / hide the panel (latest answer)
 //   ⌃⌥H      show / hide the history of all answers
+//   ⌃⌥R      clear the history
 
 import Cocoa
 import AVFoundation
@@ -180,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if KeyStore.load() == nil {
             show("No DeepSeek API key found. Set one from the menu-bar icon (◦).")
         } else {
-            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\ntap ⌃⌥⌘  camera photo\n⌃⌥T  type a question\n⌃⌥Z  hide / show\n⌃⌥H  answer history")
+            show("Ready.\n⌃⌥Space  whole screen\n⌃⌥S  select a region\ntap ⌃⌥⌘  camera photo\n⌃⌥T  type a question\n⌃⌥Z  hide / show\n⌃⌥H  answer history\n⌃⌥R  clear history")
         }
     }
 
@@ -208,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Type a question  ⌃⌥T", action: #selector(focusField), keyEquivalent: "")
         menu.addItem(withTitle: "Show / hide panel  ⌃⌥Z", action: #selector(togglePanel), keyEquivalent: "")
         menu.addItem(withTitle: "Answer history  ⌃⌥H", action: #selector(toggleHistory), keyEquivalent: "")
-        menu.addItem(withTitle: "Clear history", action: #selector(clearHistory), keyEquivalent: "")
+        menu.addItem(withTitle: "Clear history  ⌃⌥R", action: #selector(clearHistory), keyEquivalent: "")
         menu.addItem(.separator())
         let camItem = NSMenuItem(title: "Camera image", action: nil, keyEquivalent: "")
         let camMenu = NSMenu()
@@ -283,7 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &spec, nil, nil)
         let mods = UInt32(controlKey | optionKey)
-        let keys: [(Int, UInt32)] = [(kVK_Space, 1), (kVK_ANSI_S, 2), (kVK_ANSI_T, 3), (kVK_ANSI_Z, 4), (kVK_ANSI_H, 5)]
+        let keys: [(Int, UInt32)] = [(kVK_Space, 1), (kVK_ANSI_S, 2), (kVK_ANSI_T, 3), (kVK_ANSI_Z, 4), (kVK_ANSI_H, 5), (kVK_ANSI_R, 6)]
         for (code, id) in keys {
             var ref: EventHotKeyRef?
             RegisterEventHotKey(UInt32(code), mods, EventHotKeyID(signature: OSType(0x51414E53), id: id),
@@ -326,6 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case 3: focusField()
         case 4: togglePanel()
         case 5: toggleHistory()
+        case 6: clearHistory()
         default: break
         }
     }
